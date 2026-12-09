@@ -247,6 +247,25 @@ function calcularDiaReferencia(){
 }
 function chaveItem(categoria, id){ return categoria + ':' + id; }
 
+// A API do Supabase devolve no máximo 1000 linhas por consulta. Um dia de
+// contagem com várias lojas passa disso (ex: 30/11 = 1.234 itens), e as linhas
+// que sobram ficavam de fora SEM erro — sempre as da loja mais recente (foi o
+// caso do Atrium no relatório de 30/11). Por isso, qualquer busca de itens de
+// várias contagens deve passar por aqui, que lê em páginas até acabar.
+async function buscarItensDasContagens(contagemIds){
+  const PAGINA = 1000;
+  const todos = [];
+  if (!contagemIds || !contagemIds.length) return { data: todos, error: null };
+  for (let de = 0; ; de += PAGINA) {
+    const { data, error } = await sb.from('inventario_itens').select('*')
+      .in('contagem_id', contagemIds).order('id').range(de, de + PAGINA - 1);
+    if (error) return { data: todos, error };
+    todos.push(...(data || []));
+    if (!data || data.length < PAGINA) break;
+  }
+  return { data: todos, error: null };
+}
+
 async function sairApp(){
   await sb.auth.signOut();
   window.location.href = PORTAL_URL;
@@ -826,12 +845,21 @@ async function gerarInventarioPorData(){
   btnExport.style.display = 'none';
 
   const { data: contagens, error } = await sb.from('inventario_contagens')
-    .select('*, inventario_itens(*)')
+    .select('*')
     .eq('status', 'finalizada')
     .eq('data_contagem', data)
     .in('loja', TODAS_LOJAS);
 
   if (error) { el.innerHTML = '<div class="empty">Erro: '+esc(error.message)+'</div>'; return; }
+
+  // Itens buscados à parte e paginados (limite de 1000 linhas da API; ver buscarItensDasContagens)
+  if (contagens && contagens.length) {
+    const { data: todosItens, error: errItens } = await buscarItensDasContagens(contagens.map(c => c.id));
+    if (errItens) { el.innerHTML = '<div class="empty">Erro: '+esc(errItens.message)+'</div>'; return; }
+    contagens.forEach(c => { c.inventario_itens = []; });
+    const porId = {}; contagens.forEach(c => { porId[c.id] = c; });
+    todosItens.forEach(i => { if (porId[i.contagem_id]) porId[i.contagem_id].inventario_itens.push(i); });
+  }
 
   if (!contagens || !contagens.length) {
     el.innerHTML = `<div class="alert-banner warn"><h4>Nenhuma contagem finalizada</h4>Nenhuma loja finalizou uma contagem em ${fmtData(data)}.</div>`;
@@ -1608,7 +1636,7 @@ async function carregarDadosEstoquePainel(){
 
   let itens = [];
   if (contagemIds.length) {
-    const { data } = await sb.from('inventario_itens').select('*').in('contagem_id', contagemIds);
+    const { data } = await buscarItensDasContagens(contagemIds);
     itens = (data||[]).map(i => ({ ...i, loja: contagemPorId[i.contagem_id].loja, statusContagem: contagemPorId[i.contagem_id].status }));
   }
   painelItensCacheData = itens;
@@ -1715,7 +1743,7 @@ async function carregarValorizacaoPainel(){
   if (!contagemIds.length){ el.innerHTML = '<div class="empty">Nenhuma contagem nessa data.</div>'; valorizacaoPainelCache = []; return; }
 
   const [{ data: itens }, { data: precosLoja }, { data: catalogoCD }] = await Promise.all([
-    sb.from('inventario_itens').select('*').in('contagem_id', contagemIds),
+    buscarItensDasContagens(contagemIds),
     sb.from('precificacao_precos').select('produto_id, elo, custo, preco_venda, vigencia_inicio').in('elo',['fabrica_loja','loja_consumidor','loja_delivery']).eq('status','aprovado').lte('vigencia_inicio', painelData).order('vigencia_inicio'),
     sb.from('inventario_itens_catalogo').select('id, luna_varejo_produto_id, custo_referencia, precificacao_produto_id'),
   ]);
