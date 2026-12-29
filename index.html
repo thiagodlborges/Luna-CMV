@@ -92,13 +92,16 @@
   .categoria-titulo .cat-repetir{font-size:.68rem;font-weight:600;color:var(--marrom-dark);cursor:pointer;text-transform:uppercase;letter-spacing:.04em;background:none;border:none}
   .categoria-titulo .cat-repetir:hover{color:var(--bordo)}
 
-  .item-row{display:flex;align-items:center;gap:10px;padding:9px 6px;border-bottom:1px solid var(--creme-dark)}
+  .item-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:9px 6px;border-bottom:1px solid var(--creme-dark)}
   .item-row:last-child{border-bottom:none}
   .item-row .item-nome{flex:1;font-size:.85rem}
   .item-row .item-nome .item-inativo-tag{font-size:.65rem;color:#B8860B;background:#FEF6E7;padding:1px 7px;border-radius:10px;margin-left:6px;text-transform:uppercase;letter-spacing:.03em}
   .item-row .item-anterior{font-size:.68rem;color:var(--text-light);min-width:90px;text-align:right}
   .item-row input.item-qtd{width:90px;padding:7px 8px;border:1.5px solid var(--creme-dark);border-radius:6px;font-size:.85rem;text-align:right}
   .item-row input.item-qtd.replicado{background:#EAF2FB;border-color:#BFD8F0}
+  .item-row input.item-qtd.convertido{background:#FEF6E7;border-color:#F0D9A0}
+  .item-row .item-aviso{display:none;flex-basis:100%;font-size:.72rem;color:#8A6A16;background:#FEF6E7;border:1px solid #F0D9A0;border-radius:6px;padding:5px 9px}
+  .item-row .item-aviso.show{display:block}
   .item-row .item-unid{font-size:.72rem;color:var(--text-light);min-width:44px}
   .item-row .item-repetir{background:none;border:none;color:var(--marrom-dark);cursor:pointer;font-size:.85rem;padding:2px 4px}
   .item-row .item-repetir:disabled{opacity:.25;cursor:default}
@@ -376,9 +379,35 @@ function gelatoContagemEmCaixaReal(itensDaContagem){
     return q <= 6 && Math.abs(q * 2 - Math.round(q * 2)) < 1e-9;
   });
 }
+// Gelato é contado em KG, mas algumas lojas (Indaiatuba, e às vezes outras) digitam
+// em GRAMAS (ex: 6000 em vez de 6). Nenhuma loja tem mais de 100 kg de um mesmo
+// sabor (o maior valor real visto foi ~78 kg), então qualquer Gelato acima disso
+// é tratado como gramas e dividido por 1000.
+const GELATO_LIMITE_KG = 100;
+function gelatoGramasParaKg(q){ return q > GELATO_LIMITE_KG ? Math.round(q) / 1000 : q; }
 function qtdNaUnidadeAtual(i, contagemEmCaixaReal){
-  const q = Number(i.quantidade);
-  return (i.categoria === 'Gelato' && i.unidade === 'caixa' && contagemEmCaixaReal) ? q * KG_POR_CAIXA_GELATO : q;
+  let q = Number(i.quantidade);
+  if (i.categoria === 'Gelato' && i.unidade === 'caixa' && contagemEmCaixaReal) q = q * KG_POR_CAIXA_GELATO;
+  // Lançamentos antigos em gramas também voltam em kg (ex: "ant." e "Repetir")
+  if (i.categoria === 'Gelato') q = gelatoGramasParaKg(q);
+  return q;
+}
+
+// Chamado quando a loja digita um valor de Gelato: se passou de 100, converte pra kg
+// e MOSTRA o aviso (nunca em silêncio) pra pessoa conferir e corrigir se errou.
+function aoMudarQtdGelato(input){
+  const aviso = input.closest('.item-row').querySelector('.item-aviso');
+  const v = parseFloat(input.value);
+  if (!isNaN(v) && v > GELATO_LIMITE_KG) {
+    const kg = gelatoGramasParaKg(v);
+    input.value = kg;
+    input.classList.add('convertido');
+    aviso.textContent = `${v.toLocaleString('pt-BR')} lido como gramas → ${kg.toLocaleString('pt-BR')} kg. Confira; se estiver errado, corrija o campo.`;
+    aviso.classList.add('show');
+  } else {
+    input.classList.remove('convertido');
+    aviso.classList.remove('show');
+  }
 }
 
 // ── CATÁLOGO (Gelato/Pote/Confeitaria/Picolé vem da Precificação; as demais
@@ -607,8 +636,9 @@ async function carregarFormularioContagem(modoRevisao){
         <div class="item-nome">${esc(it.nome)}${!it.ativo ? '<span class="item-inativo-tag">inativo</span>' : ''}</div>
         <div class="item-anterior">${anterior !== undefined ? 'ant.: ' + Number(anterior) : ''}</div>
         <button type="button" class="item-repetir" title="Repetir valor anterior" onclick="repetirItem('${esc(chave)}')" ${anterior===undefined?'disabled':''}>🔁</button>
-        <input type="number" min="0" step="0.01" class="item-qtd${atual&&atual.replicado?' replicado':''}" value="${atual ? atual.quantidade : ''}" data-cat="${esc(cat)}" data-id="${esc(String(it.id))}">
+        <input type="number" min="0" step="0.001" class="item-qtd${atual&&atual.replicado?' replicado':''}" value="${atual ? atual.quantidade : ''}" data-cat="${esc(cat)}" data-id="${esc(String(it.id))}"${cat === 'Gelato' ? ' onchange="aoMudarQtdGelato(this)"' : ''}>
         <span class="item-unid">${esc(it.unidade||'')}</span>
+        <div class="item-aviso"></div>
       </div>`;
     });
   });
@@ -664,7 +694,7 @@ function coletarLinhasFormulario(){
       chave: row.dataset.chave,
       categoria: input.dataset.cat,
       id: input.dataset.id,
-      quantidade: input.value === '' ? null : parseFloat(input.value),
+      quantidade: input.value === '' ? null : (input.dataset.cat === 'Gelato' ? gelatoGramasParaKg(parseFloat(input.value)) : parseFloat(input.value)),
       replicado: input.classList.contains('replicado')
     };
   });
